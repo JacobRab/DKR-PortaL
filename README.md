@@ -203,6 +203,14 @@ In CI, `test-e2e` runs against ephemeral Postgres + Redis service containers (se
 - **Storage**: `apps/api/src/storage/storage.service.ts` wraps `@aws-sdk/client-s3` behind a small
   interface. MinIO (path-style addressing) locally, real S3 in production — swapped purely via
   env vars.
+- **`@dkr/shared` dual build**: the package compiles to both CommonJS (`dist/`, consumed by
+  `apps/api` via Node's `require`) and ESM (`dist/esm/`, consumed by `apps/web` via Vite/esbuild,
+  wired through the `exports`/`module` fields in `packages/shared/package.json`). This is needed
+  because TypeScript's CommonJS output re-exports (`export * from`) compile to a dynamic
+  `for...in` loop that bundlers can't statically analyze into named exports — a bare CJS build
+  would only expose a `default` export to Vite, breaking every named import (`import {
+  userDtoSchema } from "@dkr/shared"`) in the web app. Run `pnpm --filter @dkr/shared build`
+  after changing anything in `packages/shared/src` before restarting `apps/web`'s dev server.
 
 ## Roadmap
 
