@@ -1,0 +1,415 @@
+// DKR-PortaL — Prisma schema
+// Core domain model for the Helpdesk CRM, Knowledge Base, and Software/Firmware Repository.
+//
+// Design notes:
+// - All primary keys are cuid() strings (no sequential integer IDs exposed to clients).
+// - `Contact` (a person at a customer/site) is distinct from `User` (an authenticated identity,
+//   internal staff or customer portal login). A Contact optionally links to a User via
+//   `Contact.userId` once portal access is granted — not every Contact has login credentials.
+// - `User.customerId` is set directly for CUSTOMER-type users so row-level tenant scoping in
+//   guards/services never requires an extra join.
+// - Only entities touched by Phase 0 (User/RefreshToken/Customer/Site/Contact/Equipment) have
+//   application code against them right now. Ticket/KB/SoftwareRepository tables exist so the
+//   schema/migration history is stable for later phases to build on without another migration
+//   churn on the core tables.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserType {
+  INTERNAL
+  CUSTOMER
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  MANAGER
+  AGENT
+  CUSTOMER_ADMIN
+  CUSTOMER_USER
+}
+
+enum TicketStatus {
+  NEW
+  OPEN
+  PENDING_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TicketChannel {
+  EMAIL
+  PORTAL
+  PHONE
+  MANUAL
+}
+
+enum EquipmentType {
+  PICK_AND_PLACE
+  REFLOW_OVEN
+  AOI
+  SPI
+  WAVE_SOLDER
+  OTHER
+}
+
+/// Shared by KB Articles and Software Versions.
+enum Visibility {
+  INTERNAL_ONLY
+  PUBLIC_TO_CUSTOMERS
+}
+
+// ---------------------------------------------------------------------------
+// Auth / Identity
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  firstName    String
+  lastName     String
+  type         UserType
+  role         UserRole
+  isActive     Boolean   @default(true)
+
+  /// Set only when type = CUSTOMER. Anchors row-level tenant scoping without a join.
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id])
+
+  contact          Contact?
+  assignedTickets  Ticket[]        @relation("AssignedAgent")
+  authoredMessages TicketMessage[] @relation("UserAuthor")
+  serviceReports   ServiceReport[] @relation("EngineerUser")
+  downloadLogs     DownloadLog[]
+  refreshTokens    RefreshToken[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([customerId])
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Hash of the refresh token, never the raw token value.
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Customer / Site / Contact / Equipment
+// ---------------------------------------------------------------------------
+
+model Customer {
+  id          String   @id @default(cuid())
+  name        String
+  billingInfo Json?
+  notes       String?
+
+  sites        Site[]
+  contacts     Contact[]
+  equipment    Equipment[]
+  tickets      Ticket[]
+  users        User[]
+  entitlements SoftwareEntitlement[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Site {
+  id         String   @id @default(cuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  name       String
+  address    String?
+  timezone   String?
+
+  contacts  Contact[]
+  equipment Equipment[]
+  tickets   Ticket[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([customerId])
+}
+
+model Contact {
+  id         String   @id @default(cuid())
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  siteId     String?
+  site       Site?    @relation(fields: [siteId], references: [id])
+  firstName  String
+  lastName   String
+  email      String
+  phone      String?
+  title      String?
+
+  /// Set once this contact is granted Customer Portal login access.
+  userId String? @unique
+  user   User?   @relation(fields: [userId], references: [id])
+
+  ticketsAsRequester Ticket[]        @relation("RequesterContact")
+  authoredMessages   TicketMessage[] @relation("ContactAuthor")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([customerId, email])
+  @@index([siteId])
+}
+
+model Equipment {
+  id                     String        @id @default(cuid())
+  customerId             String
+  customer               Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  siteId                 String?
+  site                   Site?         @relation(fields: [siteId], references: [id])
+  type                   EquipmentType
+  manufacturer           String
+  model                  String
+  serialNumber           String
+  installDate            DateTime?
+  warrantyExpiry         DateTime?
+  currentSoftwareVersion String?
+  notes                  String?
+
+  tickets        Ticket[]
+  serviceReports ServiceReport[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([customerId, serialNumber])
+  @@index([siteId])
+}
+
+// ---------------------------------------------------------------------------
+// Ticketing (schema only in Phase 0 — CRUD/UI arrives in Phase 1)
+// ---------------------------------------------------------------------------
+
+model Ticket {
+  id       String         @id @default(cuid())
+  /// Human-friendly ticket number, e.g. "TCK-1001". Generation logic is a Phase 1 concern.
+  number   String         @unique
+  subject  String
+  description String
+  status   TicketStatus   @default(NEW)
+  priority TicketPriority @default(MEDIUM)
+  channel  TicketChannel  @default(MANUAL)
+
+  customerId String
+  customer   Customer @relation(fields: [customerId], references: [id])
+  siteId     String?
+  site       Site?    @relation(fields: [siteId], references: [id])
+  equipmentId String?
+  equipment   Equipment? @relation(fields: [equipmentId], references: [id])
+
+  requesterContactId String?
+  requesterContact   Contact? @relation("RequesterContact", fields: [requesterContactId], references: [id])
+  assignedUserId     String?
+  assignedUser       User?    @relation("AssignedAgent", fields: [assignedUserId], references: [id])
+
+  slaDueAt DateTime?
+  tags     String[]
+
+  messages       TicketMessage[]
+  serviceReports ServiceReport[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([customerId])
+  @@index([assignedUserId])
+  @@index([status])
+}
+
+model TicketMessage {
+  id             String        @id @default(cuid())
+  ticketId       String
+  ticket         Ticket        @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  body           String
+  /// Internal notes are never visible to customer portal users.
+  isInternalNote Boolean       @default(false)
+  channel        TicketChannel @default(PORTAL)
+
+  authorUserId    String?
+  authorUser      User?    @relation("UserAuthor", fields: [authorUserId], references: [id])
+  authorContactId String?
+  authorContact   Contact? @relation("ContactAuthor", fields: [authorContactId], references: [id])
+
+  attachments Attachment[]
+
+  createdAt DateTime @default(now())
+
+  @@index([ticketId])
+}
+
+model Attachment {
+  id       String @id @default(cuid())
+  fileName String
+  mimeType String
+  sizeBytes Int
+  /// Object key in the S3-compatible storage bucket.
+  s3Key    String
+
+  ticketMessageId String?
+  ticketMessage   TicketMessage? @relation(fields: [ticketMessageId], references: [id], onDelete: Cascade)
+  serviceReportId String?
+  serviceReport   ServiceReport? @relation(fields: [serviceReportId], references: [id], onDelete: Cascade)
+  articleId       String?
+  article         Article?       @relation(fields: [articleId], references: [id], onDelete: Cascade)
+
+  uploadedAt DateTime @default(now())
+}
+
+// ---------------------------------------------------------------------------
+// Service Reports (schema only in Phase 0 — full form/PDF generation is Phase 5)
+// ---------------------------------------------------------------------------
+
+model ServiceReport {
+  id                String    @id @default(cuid())
+  ticketId          String
+  ticket            Ticket    @relation(fields: [ticketId], references: [id])
+  equipmentId       String
+  equipment         Equipment @relation(fields: [equipmentId], references: [id])
+  engineerUserId    String
+  engineerUser      User      @relation("EngineerUser", fields: [engineerUserId], references: [id])
+
+  workPerformed     String
+  partsUsed         String?
+  timeOnSiteMinutes Int?
+  timeRemoteMinutes Int?
+  resolutionSummary String?
+  /// Object key of the generated PDF in the S3-compatible storage bucket, once generated.
+  pdfS3Key          String?
+
+  attachments Attachment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([ticketId])
+  @@index([equipmentId])
+}
+
+// ---------------------------------------------------------------------------
+// Knowledge Base (schema only in Phase 0 — CRUD/UI is Phase 3)
+// ---------------------------------------------------------------------------
+
+model KbCategory {
+  id          String    @id @default(cuid())
+  name        String
+  description String?
+  articles    Article[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Article {
+  id           String     @id @default(cuid())
+  categoryId   String
+  category     KbCategory @relation(fields: [categoryId], references: [id])
+  title        String
+  bodyMarkdown String
+  tags         String[]
+  visibility   Visibility @default(INTERNAL_ONLY)
+
+  attachments Attachment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([categoryId])
+}
+
+// ---------------------------------------------------------------------------
+// Software / Firmware Repository (schema only in Phase 0 — CRUD/UI is Phase 4)
+// ---------------------------------------------------------------------------
+
+model SoftwareProduct {
+  id          String   @id @default(cuid())
+  /// The equipment model/line this software applies to, e.g. "SP-450 Pick & Place".
+  name        String
+  description String?
+
+  versions     SoftwareVersion[]
+  entitlements SoftwareEntitlement[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model SoftwareVersion {
+  id        String   @id @default(cuid())
+  productId String
+  product   SoftwareProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+  version   String
+  changelog String?
+  /// Object key in the S3-compatible storage bucket.
+  s3Key     String
+  /// Free-text list of compatible equipment models, for display/filtering only (not a hard FK).
+  compatibleModels String[]
+  visibility       Visibility @default(INTERNAL_ONLY)
+
+  downloadLogs DownloadLog[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([productId, version])
+}
+
+/// Grants a customer access to every version of a SoftwareProduct. Per-version entitlement
+/// nuance can be added in Phase 4 if needed.
+model SoftwareEntitlement {
+  id         String          @id @default(cuid())
+  customerId String
+  customer   Customer        @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  productId  String
+  product    SoftwareProduct @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@unique([customerId, productId])
+}
+
+model DownloadLog {
+  id                String          @id @default(cuid())
+  softwareVersionId String
+  softwareVersion   SoftwareVersion @relation(fields: [softwareVersionId], references: [id], onDelete: Cascade)
+  userId            String?
+  user              User?           @relation(fields: [userId], references: [id])
+  ipAddress         String?
+
+  downloadedAt DateTime @default(now())
+
+  @@index([softwareVersionId])
+}

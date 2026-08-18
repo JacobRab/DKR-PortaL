@@ -1,0 +1,41 @@
+{
+  "name": "dkr-portal",
+  "private": true,
+  "version": "0.0.0",
+  "description": "DKR-PortaL — Helpdesk CRM, Knowledge Base, and Software/Firmware Repository for SMT capital equipment support",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "lint": "turbo run lint",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "test:e2e": "turbo run test:e2e",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "clean": "turbo run clean",
+    "db:generate": "pnpm --filter @dkr/api run prisma:generate",
+    "db:migrate": "pnpm --filter @dkr/api run prisma:migrate",
+    "db:migrate:deploy": "pnpm --filter @dkr/api run prisma:migrate:deploy",
+    "db:seed": "pnpm --filter @dkr/api run prisma:seed",
+    "db:studio": "pnpm --filter @dkr/api run prisma:studio"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.4",
+    "globals": "^17.11.0",
+    "prettier": "^3.9.6",
+    "rimraf": "^6.0.0",
+    "turbo": "^2.10.11",
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.67.0"
+  }
+}

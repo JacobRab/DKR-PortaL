@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: "22"
+
+jobs:
+  verify:
+    name: Lint, typecheck, build, unit test
+    runs-on: ubuntu-latest
+    env:
+      # prisma generate only reads the schema — it never opens a connection — but it does
+      # require DATABASE_URL to be set to a syntactically valid value.
+      DATABASE_URL: "postgresql://dkr:dkr_dev_password@localhost:5432/dkr_portal?schema=public"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm db:generate
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build
+        run: pnpm build
+
+      - name: Unit tests
+        run: pnpm test
+
+  test-e2e:
+    name: e2e tests (auth + row-level tenant scoping)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: dkr
+          POSTGRES_PASSWORD: dkr_dev_password
+          POSTGRES_DB: dkr_portal_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dkr -d dkr_portal_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: "postgresql://dkr:dkr_dev_password@localhost:5432/dkr_portal_test?schema=public"
+      TEST_DATABASE_URL: "postgresql://dkr:dkr_dev_password@localhost:5432/dkr_portal_test?schema=public"
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      # CI-only placeholder secrets — never used outside this ephemeral test run.
+      JWT_ACCESS_SECRET: "ci-only-access-secret-not-used-outside-tests"
+      JWT_ACCESS_EXPIRES_IN: "15m"
+      JWT_REFRESH_SECRET: "ci-only-refresh-secret-not-used-outside-tests"
+      JWT_REFRESH_EXPIRES_IN_DAYS: "7"
+      S3_ACCESS_KEY_ID: "ci-dummy-access-key"
+      S3_SECRET_ACCESS_KEY: "ci-dummy-secret-key"
+      S3_BUCKET: "dkr-portal-ci"
+      S3_REGION: "us-east-1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma client
+        run: pnpm db:generate
+
+      - name: Run e2e tests
+        run: pnpm test:e2e
