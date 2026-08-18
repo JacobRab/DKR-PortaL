@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    // TypeScript 6.0 deprecated classic `moduleResolution: "node"` ahead of removing it in 7.0.
+    // We deliberately stay on TS 6.0.x commonjs + classic node resolution for Nest/Jest/ts-jest
+    // ecosystem compatibility (see README) — this silences that specific deprecation warning.
+    "ignoreDeprecations": "6.0"
+  }
+}
